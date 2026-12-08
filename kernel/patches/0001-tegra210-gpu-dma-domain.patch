@@ -1,7 +1,7 @@
 diff --git a/drivers/iommu/tegra-smmu.c b/drivers/iommu/tegra-smmu.c
 --- a/drivers/iommu/tegra-smmu.c
 +++ b/drivers/iommu/tegra-smmu.c
-@@ -982,5 +982,14 @@ static int tegra_smmu_of_xlate(struct device *dev,
+@@ -982,8 +982,17 @@ static int tegra_smmu_of_xlate(struct device *dev,
  
  static int tegra_smmu_def_domain_type(struct device *dev)
  {
@@ -16,3 +16,6 @@ diff --git a/drivers/iommu/tegra-smmu.c b/drivers/iommu/tegra-smmu.c
 +
  	/*
  	 * FIXME: For now we want to run all translation in IDENTITY mode, due
+ 	 * to some device quirks. Better would be to just quirk the troubled
+ 	 * devices.
+ 	 */

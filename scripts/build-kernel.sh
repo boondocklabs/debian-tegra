@@ -2,11 +2,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-source_url=https://deb.debian.org/debian-security/pool/updates/main/l/linux/linux-source-6.12_6.12.118-1_all.deb
-source_sha256=b75bb2e78a5c7762254e2af7685085c788a67eb342cb4092ad2a05eaf9fc33b7
-source_deb=cache/linux-source-6.12_6.12.118-1_all.deb
-kernel_abi=6.12.118-tegra-tx1
-package_version=6.12.118-1+tegra14
+source kernel/source.env
+source_url=$DEBIAN_SOURCE_URL
+source_sha256=$DEBIAN_SOURCE_SHA256
+source_deb=cache/linux-source-6.12_${DEBIAN_SOURCE_VERSION}_all.deb
+kernel_abi=$DEBIAN_KERNEL_ABI
+package_version=$DEBIAN_KERNEL_VERSION
 imx477_commit=8f5f2e15840330091c7116b2ef9454108d4bc423
 imx477_source=cache/imx477-$imx477_commit.c
 imx477_url=https://raw.githubusercontent.com/raspberrypi/linux/$imx477_commit/drivers/media/i2c/imx477.c
@@ -19,7 +20,7 @@ if [[ ${1:-} == --container ]]; then
     -C /build/source --strip-components=1
   install -m 644 "/project/$imx477_source" /build/source/drivers/media/i2c/imx477.c
   for kernel_patch in /project/kernel/patches/*.patch; do
-    patch -d /build/source -p1 < "$kernel_patch"
+    patch --batch --forward --fuzz=0 -d /build/source -p1 < "$kernel_patch"
   done
   cp /project/kernel/tx1-arm64.config /build/obj/.config
   /build/source/scripts/config --file /build/obj/.config \
@@ -69,7 +70,8 @@ fi
 
 mkdir -p cache
 if [[ ! -f $source_deb ]]; then
-  curl --fail --location --retry 3 --output "$source_deb" "$source_url"
+  curl --fail --location --retry 3 --output "$source_deb.partial" "$source_url"
+  mv -f "$source_deb.partial" "$source_deb"
 fi
 actual=$(openssl dgst -sha256 "$source_deb" | awk '{print $NF}')
 if [[ $actual != "$source_sha256" ]]; then

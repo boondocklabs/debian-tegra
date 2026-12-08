@@ -527,5 +527,20 @@ sudo apt install linux-image-6.12.118-tegra-tx1 \
   debian-tegra-nvgpu-tx1 debian-tegra-tx1-device-tree
 ```
 
-After setup, use `sudo apt update && sudo apt upgrade` for package updates.
-The repository does not include CUDA userspace or firmware.
+The GitHub Actions build checks Debian 13 daily for a newer authenticated
+`linux-source-6.12` package. It applies the Tegra patches and builds and checks
+the six matching ARM64 packages before signing and deploying the APT archive.
+A failed build leaves the live archive alone. Use **Run workflow** under
+**Build Tegra210 Debian packages** to check immediately, or uncheck **Publish**
+to build without deployment. A publish run skips versions already in the signed
+archive; increase `TEGRA_REVISION` in `kernel/source.env` to publish a patch-only
+rebuild of the same Debian source.
+
+The archive retains the checked-in SD image package set and the immediately
+previous release. **An ABI change is not a bootloader upgrade.** Existing SD
+images refresh only their original ABI. Do not use unattended full upgrades
+to switch Tegra kernels: start with a backup or a spare SD image, install the
+matching kernel, modules and board DTB, and add an extlinux entry with that
+ABI's decompressed Image, initrd and DTB before rebooting. Keep the original
+entry and its matching files until the new kernel is verified. The repository
+does not include CUDA userspace or firmware.

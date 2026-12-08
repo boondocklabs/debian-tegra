@@ -4,31 +4,92 @@ on:
   push:
     branches: [main]
     paths:
-      - .github/workflows/build.yml
+      - .github/workflows/**
       - Containerfile
       - kernel/**
       - modules/**
       - device-tree/**
-      - scripts/build-*.sh
+      - scripts/**
   pull_request:
     paths:
-      - .github/workflows/build.yml
+      - .github/workflows/**
       - Containerfile
       - kernel/**
       - modules/**
       - device-tree/**
-      - scripts/build-*.sh
+      - scripts/**
+  schedule:
+    - cron: '23 9 * * *'
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a newer package set to the signed Pages APT archive
+        type: boolean
+        default: true
+
+# Only one main-branch release pipeline may check, build and publish at once.
+concurrency:
+  group: tegra-kernel-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  detect:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.detect.outputs.build }}
+      pinned: ${{ steps.detect.outputs.pinned }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Ensure archive signature verifier is available
+        run: command -v gpgv || (sudo apt-get update && sudo apt-get install -y gpgv)
+
+      - id: detect
+        env:
+          LIVE: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+          PUBLISH: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
+        run: |
+          set -euo pipefail
+          source kernel/source.env
+          echo "pinned=$DEBIAN_KERNEL_VERSION" >> "$GITHUB_OUTPUT"
+          mkdir metadata
+          cp kernel/source.env metadata/source.env
+          if [[ $LIVE == true ]]; then
+            docker run --rm --mount "type=bind,source=$PWD,target=/repo,readonly" \
+              debian:trixie-slim bash /repo/scripts/detect-kernel.sh >metadata/source.env
+            source metadata/source.env
+            published=$(python3 scripts/pages-kernel-index.py)
+            echo "Debian: $DEBIAN_SOURCE_VERSION; would build: $DEBIAN_KERNEL_VERSION; Pages: $published"
+            if [[ $PUBLISH == true ]] && ! dpkg --compare-versions "$DEBIAN_KERNEL_VERSION" gt "$published"; then
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.detect.outputs.build == 'true'
+        with:
+          name: kernel-release-inputs
+          path: metadata/source.env
+          if-no-files-found: error
+
   kernel:
+    needs: detect
+    if: needs.detect.outputs.build == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-release-inputs
+          path: kernel
       - name: Check build scripts
         run: for script in scripts/*.sh; do bash -n "$script"; done
       - name: Build kernel image and headers
@@ -53,6 +114,12 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-release-inputs
+          path: kernel
       - uses: actions/download-artifact@v4
         with:
           name: tx1-kernel
@@ -76,6 +143,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-release-inputs
+          path: kernel
       - uses: actions/download-artifact@v4
         with:
           name: tx1-kernel
@@ -97,24 +170,40 @@ jobs:
     needs: [module, device-tree]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-release-inputs
+          path: kernel
       - uses: actions/download-artifact@v4
         with:
           pattern: tx1-*
           path: packages
           merge-multiple: true
-      - name: Verify package set
-        run: |
-          set -euo pipefail
-          cd packages
-          test "$(find . -maxdepth 1 -name '*.deb' | wc -l)" -eq 6
-          for deb in *.deb; do
-            test "$(dpkg-deb --field "$deb" Architecture)" = arm64
-            dpkg-deb --field "$deb" Package Version Architecture
-          done
-          sha256sum *.deb > SHA256SUMS
+      - name: Verify package set and exact image dependencies
+        run: bash scripts/verify-kernel-packages.sh packages
       - uses: actions/upload-artifact@v4
         with:
           name: tx1-debian-packages
           path: packages/
           if-no-files-found: error
           retention-days: 30
+
+  publish:
+    needs: [detect, collect]
+    if: >-
+      github.repository == 'boondocklabs/debian-tegra' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish))
+    uses: ./.github/workflows/pages.yml
+    with:
+      pinned-version: ${{ needs.detect.outputs.pinned }}
+    secrets:
+      apt-key: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

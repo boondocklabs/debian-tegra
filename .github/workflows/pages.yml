@@ -1,51 +1,63 @@
 name: Publish Tegra210 APT repository
 
 on:
-  workflow_run:
-    workflows: [Build Tegra210 Debian packages]
-    types: [completed]
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      run_id:
-        description: Successful build run ID to publish
-        required: true
+      pinned-version:
         type: string
-
-permissions:
-  contents: read
-  actions: read
+        required: true
+    secrets:
+      apt-key:
+        required: true
 
 jobs:
   prepare:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_branch == 'main' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
+    if: github.repository == 'boondocklabs/debian-tegra' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-release-inputs
+          path: kernel
       - uses: actions/download-artifact@v4
         with:
           name: tx1-debian-packages
           path: packages
-          run-id: ${{ github.event.workflow_run.id || inputs.run_id }}
-          github-token: ${{ github.token }}
       - name: Install repository tools
-        run: sudo apt-get update && sudo apt-get install -y apt-utils dpkg-dev gnupg
-      - name: Build signed APT repository
+        run: sudo apt-get update && sudo apt-get install -y apt-utils dpkg-dev gnupg gpgv
+      - name: Retain known-good packages and reject stale builds
         env:
-          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          PINNED_VERSION: ${{ inputs.pinned-version }}
         run: |
           set -euo pipefail
-          test -n "$APT_GPG_PRIVATE_KEY" || { echo 'Missing APT_GPG_PRIVATE_KEY secret'; exit 1; }
-          export GNUPGHOME="$(mktemp -d)"
+          (cd packages && sha256sum --check SHA256SUMS)
+          bash scripts/verify-kernel-packages.sh packages
+          source kernel/source.env
+          previous=$(python3 scripts/pages-kernel-index.py)
+          dpkg --compare-versions "$DEBIAN_KERNEL_VERSION" gt "$previous"
+          # Keep the checked-in SD-image pin and the prior live release available.
+          observed=$(python3 scripts/pages-kernel-index.py --retain-if-present "$PINNED_VERSION" \
+            --retain "$previous" --output retained)
+          test "$observed" = "$previous"
+      - name: Build signed APT repository
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.apt-key }}
+        run: |
+          set -euo pipefail
+          test -n "$APT_GPG_PRIVATE_KEY"
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          trap 'rm -rf "$GNUPGHOME"' EXIT
           chmod 700 "$GNUPGHOME"
           printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
-          export APT_SIGNING_KEY="$(gpg --batch --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')"
-          test -n "$APT_SIGNING_KEY"
-          (cd packages && sha256sum --check SHA256SUMS)
-          bash scripts/make-apt-repo.sh packages pages
+          export APT_SIGNING_KEY=0F248B4E00261A42AC3ECC19C0787BB2FD9D04B6
+          gpg --list-secret-keys "$APT_SIGNING_KEY" >/dev/null
+          bash scripts/make-apt-repo.sh packages pages retained
       - uses: actions/upload-pages-artifact@v4
         with:
           path: pages

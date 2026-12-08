@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 2 ]]; then
-  echo "Usage: $0 PACKAGE_DIRECTORY REPOSITORY_DIRECTORY" >&2
+if [[ $# != 2 && $# != 3 ]]; then
+  echo "Usage: $0 PACKAGE_DIRECTORY REPOSITORY_DIRECTORY [RETAINED_PACKAGE_DIRECTORY]" >&2
   exit 2
 fi
 packages=$(realpath "$1")
@@ -19,8 +19,12 @@ if (( package_count != 6 )); then
   echo "Expected 6 Tegra210 packages, found $((package_count))" >&2
   exit 1
 fi
-cp "$packages/SHA256SUMS" "$repo/SHA256SUMS"
+if [[ $# == 3 ]]; then
+  # Retained files came from the previous signed index. Never shadow new packages.
+  find "$3" -maxdepth 1 -type f -name '*.deb' -exec cp -n {} "$repo/pool/main/" \;
+fi
 cd "$repo"
+(cd pool/main && sha256sum -- *.deb) > SHA256SUMS
 dpkg-scanpackages -m pool/main /dev/null > dists/trixie/main/binary-arm64/Packages
 gzip -n -9 -c dists/trixie/main/binary-arm64/Packages \
   > dists/trixie/main/binary-arm64/Packages.gz
