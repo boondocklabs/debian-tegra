@@ -522,9 +522,12 @@ curl -fsSL https://boondocklabs.github.io/debian-tegra/archive-keyring.gpg \
 echo 'deb [arch=arm64 signed-by=/usr/share/keyrings/debian-tegra-archive-keyring.gpg] https://boondocklabs.github.io/debian-tegra/ trixie main' \
   | sudo tee /etc/apt/sources.list.d/debian-tegra.list
 sudo apt update
-sudo apt install linux-image-6.12.118-tegra-tx1 \
-  linux-headers-6.12.118-tegra-tx1 debian-tegra-nvmap-tx1 \
-  debian-tegra-nvgpu-tx1 debian-tegra-tx1-device-tree
+# Example: install one complete, matching release. The archive retains this baseline.
+abi=6.12.118-tegra-tx1
+version=6.12.118-1+tegra14
+sudo apt install "linux-image-$abi=$version" "linux-headers-$abi=$version" \
+  "debian-tegra-nvmap-tx1=$version" "debian-tegra-nvgpu-tx1=$version" \
+  "debian-tegra-tx1-device-tree=$version"
 ```
 
 The GitHub Actions build checks Debian 13 daily for a newer authenticated
