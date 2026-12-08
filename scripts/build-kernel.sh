@@ -64,6 +64,9 @@ if [[ ${1:-} == --container ]]; then
   make -C /build/source O=/build/obj -j"$(nproc)" \
     LOCALVERSION=-tegra-tx1 KDEB_PKGVERSION="$package_version" bindeb-pkg
   cp /build/linux-*"$kernel_abi"*"$package_version"*.deb /project/out/
+  bash /project/scripts/add-kernel-boot-helper.sh \
+    "/project/out/linux-image-${kernel_abi}_${package_version}_arm64.deb" \
+    "$kernel_abi" "$package_version"
   (cd /project/out && sha256sum *.deb > SHA256SUMS)
   exit
 fi

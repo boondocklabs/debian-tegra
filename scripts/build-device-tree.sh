@@ -86,7 +86,7 @@ Package: $name
 Version: $DEBIAN_KERNEL_VERSION
 Architecture: arm64
 Maintainer: debian-tegra <maintainers@example.invalid>
-Depends: linux-image-$DEBIAN_KERNEL_ABI (= $DEBIAN_KERNEL_VERSION), python3, kmod, systemd, procps
+Depends: linux-image-$DEBIAN_KERNEL_ABI (= $DEBIAN_KERNEL_VERSION), $NVGPU_PACKAGE_NAME (= $NVGPU_PACKAGE_VERSION), python3, kmod, systemd, procps
 Section: kernel
 Priority: optional
 Description: TX1 device trees for Debian 13
@@ -100,8 +100,9 @@ Select one from the bootloader configuration for a TX1 P2371-2180 module
 on the P2597 carrier. The EMC variant requires RAM code 0 and the NVIDIA
 CBoot-trained FDT handoff at 0x83100000. The EMC-1600 variant uses the
 boot arguments documented in the project README to start ACTMON after the
-hardware watchdog is armed. This package does not modify the boot menu.
+hardware watchdog is armed. On supported SD images this package stages the matching boot entry.
 EOF
+bash /project/scripts/write-dtb-boot-hook.sh "$stage" tx1 "$DEBIAN_KERNEL_ABI" "$DEBIAN_KERNEL_VERSION"
 dpkg-deb --build --root-owner-group "$stage" \
   "/project/out/${name}_${DEBIAN_KERNEL_VERSION}_arm64.deb"
 tx1_stage=$stage
@@ -157,13 +158,14 @@ Package: $name
 Version: $NANO_DEVICE_TREE_VERSION
 Architecture: arm64
 Maintainer: debian-tegra <maintainers@example.invalid>
-Depends: linux-image-$DEBIAN_KERNEL_ABI (= $DEBIAN_KERNEL_VERSION), $NVGPU_PACKAGE_NAME (>= $NVGPU_PACKAGE_VERSION), python3, kmod, systemd, procps
+Depends: linux-image-$DEBIAN_KERNEL_ABI (= $DEBIAN_KERNEL_VERSION), $NVGPU_PACKAGE_NAME (= $NVGPU_PACKAGE_VERSION), python3, kmod, systemd, procps
 Section: kernel
 Priority: optional
 Description: Jetson Nano 4 GB developer kit device tree for Debian 13
  GPU-enabled P3450-0000 tree for the P3448-0000 module and P3449 carrier.
  Includes RAM-code-0 EMC trees, watchdog-guarded ACTMON, and optional IMX477 CAM0.
 EOF
+bash /project/scripts/write-dtb-boot-hook.sh "$stage" nano "$DEBIAN_KERNEL_ABI" "$DEBIAN_KERNEL_VERSION"
 dpkg-deb --build --root-owner-group "$stage" \
   "/project/out/${name}_${NANO_DEVICE_TREE_VERSION}_arm64.deb"
 (cd /project/out && sha256sum *.deb > SHA256SUMS)

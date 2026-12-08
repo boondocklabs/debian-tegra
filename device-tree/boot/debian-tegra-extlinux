@@ -1,0 +1,164 @@
+#!/usr/bin/python3
+"""Stage a matching Tegra SD boot entry after the kernel and board DTBs arrive."""
+import argparse
+import gzip
+import io
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+ABI = r"6\.12\.([0-9]+)-tegra-tx1"
+BOARDS = {"tx1": "tegra210-p2371-2180", "nano": "tegra210-p3450-0000"}
+LABEL = r"[A-Za-z0-9_.-]+"
+
+
+def directive(name, value=r"\S+"):
+    return re.compile(rf"^([ \t]*{name}[ \t]+)({value})([ \t]*)$", re.I | re.M)
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def replace_file(path, stream, mode=0o644, magic=None):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as temp:
+        staged = Path(temp.name)
+        try:
+            if magic:
+                offset, value = magic
+                header = stream.read(offset + len(value))
+                if header[offset:] != value:
+                    raise ValueError(f"{path.name} has an invalid file header")
+                temp.write(header)
+            shutil.copyfileobj(stream, temp)
+            temp.flush()
+            os.fchmod(temp.fileno(), mode)
+            os.fsync(temp.fileno())
+            os.replace(staged, path)
+            sync_dir(path.parent)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+def update(root, abi, version, board=None):
+    boot = root / "boot"
+    conf = boot / "extlinux/extlinux.conf"
+    if not conf.is_file() or not any((root / path).is_file() for path in (
+        "usr/local/sbin/debian-tegra-refresh-sd-boot", "etc/debian-tegra/sd-boot",
+    )):
+        return  # Only manage this project's SD images.
+    if conf.is_symlink():
+        raise ValueError("refusing to replace a symlinked extlinux configuration")
+
+    original = conf.read_text()
+    entries = list(directive("LABEL", LABEL).finditer(original))
+    if not entries:
+        raise ValueError("extlinux has no recognized boot entries")
+    defaults = list(directive("DEFAULT", LABEL).finditer(original, 0, entries[0].start()))
+    if len(defaults) != 1:
+        raise ValueError("extlinux must have exactly one default label")
+    default = defaults[0]
+    matches = [i for i, entry in enumerate(entries) if entry[2] == default[2]]
+    if len(matches) != 1:
+        raise ValueError("extlinux default does not identify exactly one boot entry")
+    i = matches[0]
+    start = entries[i].start()
+    stop = entries[i + 1].start() if i + 1 < len(entries) else len(original)
+    current = original[start:stop]
+    linux = directive("LINUX", rf"/boot/Image-{ABI}").search(current)
+    fdt = directive("FDT", r"/boot/[A-Za-z0-9/_.-]+\.dtb").search(current)
+    if not linux or not fdt:
+        print("Tegra SD boot: leaving a custom default entry unchanged", file=sys.stderr)
+        return
+    old_abi = linux[2].removeprefix("/boot/Image-")
+    old_match = re.fullmatch(ABI, old_abi)
+    if not old_match or int(old_match[1]) > int(re.fullmatch(ABI, abi)[1]):
+        return  # Never make an older package the default.
+    dtb = Path(fdt[2]).name
+    dtb_board = next((b for b, prefix in BOARDS.items()
+                      if dtb.startswith((prefix + "-", prefix + "."))), None)
+    if dtb_board is None or (board and board != dtb_board):
+        return
+    if not board:
+        # Kernel-only installs must not activate before the matching board
+        # package is configured. Its configure hook retries after installation.
+        result = subprocess.run(
+            ["dpkg-query", f"--root={root}", "-W", "-f=${Status} ${Version}",
+             f"debian-tegra-{dtb_board}-device-tree"],
+            text=True, capture_output=True,
+        )
+        if result.returncode or result.stdout != f"install ok installed {version}":
+            return
+
+    initrd = boot / f"initrd.img-{abi}"
+    if not initrd.is_file() or not 0 < initrd.stat().st_size < 14_000_000:
+        raise ValueError(f"missing, empty or oversized {initrd.name}; default unchanged")
+    source_dtb = root / f"usr/lib/linux-image-{abi}/nvidia" / dtb
+    if not source_dtb.is_file():
+        raise ValueError(f"no matching board DTB {dtb}; default unchanged")
+    new_dtb_dir = boot / "tegra-dtbs" / abi
+    new_dtb_dir.mkdir(parents=True, exist_ok=True)
+    new_dtb = new_dtb_dir / dtb
+    dtb_path = f"/boot/tegra-dtbs/{abi}/{dtb}"
+
+    def replace_directive(entry, name, value):
+        updated, count = directive(name).subn(lambda m: m[1] + value + m[3], entry)
+        if count != 1:
+            raise ValueError(f"default entry must have exactly one {name} directive")
+        return updated
+
+    updated = replace_directive(current, "LINUX", f"/boot/Image-{abi}")
+    updated = replace_directive(updated, "INITRD", f"/boot/initrd.img-{abi}")
+    updated = replace_directive(updated, "FDT", dtb_path)
+    updated = re.sub(r"(?im)^([ \t]*MENU[ \t]+LABEL[ \t]+[^\n]*)$",
+                     lambda m: m[1].replace(old_abi, abi), updated)
+    if old_abi != abi:
+        label = re.sub(rf"-kernel-{ABI}$", "", default[2]) + f"-kernel-{abi}"
+        updated = replace_directive(updated, "LABEL", label)
+        if any(entry[2] == label for entry in entries):
+            raise ValueError(f"boot entry {label} already exists; default unchanged")
+        config = (original[:default.start(2)] + label + original[default.end(2):]).rstrip()
+        config += "\n\n" + updated.strip("\n") + "\n"
+    else:
+        label = default[2]
+        config = original[:start] + updated + original[stop:]
+
+    # Flush the DTB, Image and directory entries before switching the default.
+    with source_dtb.open("rb") as src:
+        replace_file(new_dtb, src, magic=(0, b"\xd0\x0d\xfe\xed"))
+    sync_dir(new_dtb_dir.parent)
+    with gzip.open(boot / f"vmlinuz-{abi}", "rb") as src:
+        replace_file(boot / f"Image-{abi}", src, magic=(56, b"ARM\x64"))
+    with initrd.open("rb") as src:
+        os.fsync(src.fileno())
+    if config != original:
+        replace_file(conf, io.BytesIO(config.encode()), stat.S_IMODE(conf.stat().st_mode))
+    print(f"Tegra SD boot: default {label}, kernel {abi}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path("/"))
+    parser.add_argument("abi")
+    parser.add_argument("version")
+    parser.add_argument("--board", choices=BOARDS)
+    args = parser.parse_args()
+    if not re.fullmatch(ABI, args.abi):
+        parser.error("invalid Tegra kernel ABI")
+    try:
+        update(args.root, args.abi, args.version, args.board)
+    except (OSError, ValueError, EOFError) as exc:
+        sys.exit(f"Tegra SD boot: {exc}")
+
+
+if __name__ == "__main__":
+    main()

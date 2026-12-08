@@ -540,10 +540,13 @@ archive; increase `TEGRA_REVISION` in `kernel/source.env` to publish a patch-onl
 rebuild of the same Debian source.
 
 The archive retains the checked-in SD image package set and the immediately
-previous release. **An ABI change is not a bootloader upgrade.** Existing SD
-images refresh only their original ABI. Do not use unattended full upgrades
-to switch Tegra kernels: start with a backup or a spare SD image, install the
-matching kernel, modules and board DTB, and add an extlinux entry with that
-ABI's decompressed Image, initrd and DTB before rebooting. Keep the original
-entry and its matching files until the new kernel is verified. The repository
-does not include CUDA userspace or firmware.
+previous release. On this project's SD images, starting with
+`6.12.121-1+tegra15`, the matching kernel and board DTB packages stage an
+uncompressed Image, matching initrd and versioned DTB, then select the new
+extlinux entry. They keep the previous kernel entry and its boot files.
+Install the matching board DTB and GPU module packages along with the new
+image; installing only the kernel does not select an ABI with missing DTBs.
+After upgrading, verify the new default in `/boot/extlinux/extlinux.conf`;
+after reboot, verify it with `uname -r`. The older entry remains selectable,
+but switching back may also require reinstalling the older GPU module packages.
+The repository does not include CUDA userspace or firmware.
